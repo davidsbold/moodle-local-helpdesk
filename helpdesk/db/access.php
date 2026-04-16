@@ -12,14 +12,4 @@ $capabilities = [
             'manager' => CAP_ALLOW,
         ],
     ],
-
-    'local/helpdesk:requestta' => [
-        'captype' => 'write',
-        'contextlevel' => CONTEXT_SYSTEM,
-        'archetypes' => [
-            'teacher' => CAP_ALLOW,
-            'editingteacher' => CAP_ALLOW,
-            'manager' => CAP_ALLOW,
-        ],
-    ],
 ];

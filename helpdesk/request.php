@@ -1,23 +1,24 @@
 <?php
 require('../../config.php');
-
 require_login();
 
-$systemcontext = context_system::instance();
-require_capability('local/helpdesk:requesthelp', $systemcontext);
+// 1. Kurs-Kontext sicherstellen
+$courseid = optional_param('courseid', SITEID, PARAM_INT);
+$course = get_course($courseid);
+$context = ($courseid == SITEID) ? context_system::instance() : context_course::instance($courseid);
 
-$courseid = optional_param('courseid', 0, PARAM_INT);
-$course = $courseid ? get_course($courseid) : null;
+// 2. Berechtigung prüfen
+require_capability('local/helpdesk:requesthelp', context_system::instance());
 
 $PAGE->set_url('/local/helpdesk/request.php', ['courseid' => $courseid]);
 $PAGE->set_pagelayout('standard');
-$PAGE->set_title(get_string('requesthelp', 'local_helpdesk'));
-$PAGE->set_heading(get_string('requesthelp', 'local_helpdesk'));
+$PAGE->set_title('Support anfordern');
+$PAGE->set_heading('Hilfe für: ' . format_string($course->fullname));
 
 $form = new \local_helpdesk\form\request_form();
 
 if ($form->is_cancelled()) {
-    redirect(new moodle_url('/'));
+    redirect(new moodle_url('/course/view.php', ['id' => $courseid]));
 }
 
 if ($data = $form->get_data()) {
@@ -26,70 +27,39 @@ if ($data = $form->get_data()) {
     $webhook = get_config('local_helpdesk', 'webhookurl');
     $token = get_config('local_helpdesk', 'webhooktoken');
 
-    if (empty($webhook)) {
-        throw new moodle_exception('Webhook-URL ist nicht konfiguriert.');
-    }
-
-    $timestamp = gmdate('Y-m-d\TH:i:s.000\Z');
-
-    // Mapping für das alte Feld "type".
-    $typemap = [
-        'aufgabe' => 'task_help',
-        'thema' => 'topic_help',
-        'technik' => 'technical_help',
-        'sonstiges' => 'general_help',
-    ];
-
-    $legacytype = $typemap[$data->category] ?? 'help_request';
+    // Rollen-Ermittlung für den Support
+    $roles = get_user_roles($context, $USER->id);
+    $rolenames = array_map(function($role) { return $role->shortname; }, $roles);
+    $current_role = implode(', ', $rolenames) ?: 'Teilnehmer (Standard)';
 
     $payload = [
-        // Altes Format.
-        'title' => 'Helpdesk: ' . $data->topic . ' - ' . fullname($USER),
-        'type' => $legacytype,
-        'batch' => $course ? (string)$course->id : '',
-        'topic' => $data->topic,
-        'comment' => $data->message,
-        'date' => $timestamp,
-        'assignedTo' => null,
-        'assignedBy' => null,
-
-        // Neues Format.
         'event' => 'help_request',
-        'source' => 'moodle',
-        'user' => [
-            'id' => $USER->id,
-            'email' => $USER->email,
+        'timestamp' => gmdate('Y-m-d\TH:i:s.000\Z'),
+        'nutzer' => [
             'name' => fullname($USER),
+            'email' => $USER->email,
+            'rolle' => $current_role
         ],
-        'course' => $course ? [
+        'kurs' => [
+            'name' => $course->fullname,
             'id' => $course->id,
-            'fullname' => $course->fullname,
-            'shortname' => $course->shortname,
-        ] : null,
-        'category' => $data->category,
-        'message' => $data->message,
-        'timestamp' => $timestamp
+            'link' => (string)new moodle_url('/course/view.php', ['id' => $course->id])
+        ],
+        'anliegen' => [
+            'kategorie' => $data->category,
+            'nachricht' => $data->message,
+            'screenshot_link' => $data->onedrivelink ?: 'Kein Link hinterlegt'
+        ]
     ];
-
-    $headers = [
-        'Content-Type: application/json'
-    ];
-
-    if (!empty($token)) {
-        $headers[] = 'Authorization: Bearer ' . $token;
-    }
 
     $curl = new curl();
-    $response = $curl->post(
-        $webhook,
-        json_encode($payload),
-        [
-            'CURLOPT_HTTPHEADER' => $headers,
-            'CURLOPT_TIMEOUT' => 20,
-        ]
-    );
+    $headers = ['Content-Type: application/json'];
+    if (!empty($token)) { $headers[] = 'Authorization: Bearer ' . $token; }
+    
+    $curl->post($webhook, json_encode($payload), ['CURLOPT_HTTPHEADER' => $headers]);
 
-    redirect(new moodle_url('/'), get_string('success_help', 'local_helpdesk'));
+    // Erfolgserlebnis für den Nutzer
+    redirect(new moodle_url('/course/view.php', ['id' => $courseid]), 'Deine Nachricht wurde gesendet! Wir helfen dir so schnell wie möglich.');
 }
 
 echo $OUTPUT->header();
